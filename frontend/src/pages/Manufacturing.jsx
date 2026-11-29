@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Hammer, Search } from 'lucide-react';
+import { Plus, Hammer, Search, Scale, Coins } from 'lucide-react';
 import { manufacturingApi, goldsmithsApi, itemsApi, puritiesApi, metalTypesApi } from '../api/resources.js';
 import { Card } from '../components/Card.jsx';
 import { Button } from '../components/Button.jsx';
@@ -12,18 +12,213 @@ import { ErrorBanner, LoadingBlock, EmptyState } from '../components/DataState.j
 import { useToast } from '../components/Toast.jsx';
 import { cleanPayload, getErrorMessage, toArray } from '../utils/format.js';
 
-function IssueForm({ goldsmiths, items, purities, metalTypes, onClose, onSaved }) {
+const EMPTY_ISSUE_FORM = {
+  goldsmith_id: '',
+  item_id: '',
+  metal_type_id: '',
+  purity_id: '',
+  weight_issued: '',
+  expected_completion_date: '',
+};
+
+function findRawStockWeight(rawStocks, metalTypeId, purityId, bucket = 'raw_gold') {
+  if (!metalTypeId) return 0;
+  const row = toArray(rawStocks).find(
+    (s) =>
+      s.bucket === bucket &&
+      String(s.metal_type_id) === String(metalTypeId) &&
+      (purityId === null ? s.purity_id == null : String(s.purity_id) === String(purityId))
+  );
+  return row ? Number(row.weight_on_hand || 0) : 0;
+}
+
+function AddRawStockModal({ metalTypes, purities, rawStocks, seed, onClose, onSaved }) {
   const toast = useToast();
   const [form, setForm] = useState({
-    goldsmith_id: '',
-    item_id: '',
-    metal_type_id: '',
-    purity_id: '',
-    weight_issued: '',
-    expected_completion_date: '',
+    source_mode: seed?.source_mode || 'direct',
+    metal_type_id: seed?.metal_type_id ? String(seed.metal_type_id) : '',
+    purity_id: seed?.purity_id ? String(seed.purity_id) : '',
+    weight_grams: '',
+    refined_weight_grams: '',
+    remarks: '',
   });
+  const [refinedEdited, setRefinedEdited] = useState(false);
   const [saving, setSaving] = useState(false);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const oldGoldAvailable = findRawStockWeight(rawStocks, form.metal_type_id, null, 'old_gold_unverified');
+  const currentRawAvailable =
+    form.metal_type_id && form.purity_id
+      ? findRawStockWeight(rawStocks, form.metal_type_id, form.purity_id, 'raw_gold')
+      : null;
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const payload = {
+        source_mode: form.source_mode,
+        metal_type_id: Number(form.metal_type_id),
+        purity_id: Number(form.purity_id),
+        weight_grams: Number(form.weight_grams),
+        remarks: form.remarks.trim() || null,
+      };
+      if (form.source_mode === 'melt_old_gold' && form.refined_weight_grams) {
+        payload.refined_weight_grams = Number(form.refined_weight_grams);
+      }
+      await manufacturingApi.addRawStock(payload);
+      toast(form.source_mode === 'melt_old_gold' ? 'Old gold refined into raw bullion stock' : 'Raw bullion stock added');
+      onSaved();
+    } catch (err) {
+      toast(getErrorMessage(err, 'Failed to update raw metal stock'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title="Add Raw Bullion Stock" onClose={onClose} maxWidth="max-w-md">
+      <form onSubmit={submit} className="grid grid-cols-2 gap-3.5">
+        <div className="col-span-2">
+          <label className="form-label">Stock Source *</label>
+          <div className="grid grid-cols-2 gap-2">
+            {[
+              { value: 'direct', label: 'Direct Bullion / Opening' },
+              { value: 'melt_old_gold', label: 'Refine Old Gold' },
+            ].map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => set('source_mode', opt.value)}
+                className={`rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                  form.source_mode === opt.value
+                    ? 'border-ink bg-ink text-white'
+                    : 'border-slate-200 bg-white text-ink hover:bg-slate-50'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <label className="form-label">Metal *</label>
+          <select
+            required
+            value={form.metal_type_id}
+            onChange={(e) => {
+              set('metal_type_id', e.target.value);
+              set('purity_id', '');
+            }}
+            className="form-input"
+          >
+            <option value="">Select</option>
+            {toArray(metalTypes).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+        </div>
+
+        <div>
+          <label className="form-label">Target Purity *</label>
+          <select required value={form.purity_id} onChange={(e) => set('purity_id', e.target.value)} className="form-input">
+            <option value="">Select</option>
+            {toArray(purities)
+              .filter((p) => String(p.metal_type_id) === String(form.metal_type_id))
+              .map((p) => <option key={p.id} value={p.id}>{p.karat_label}</option>)}
+          </select>
+        </div>
+
+        {form.metal_type_id && (
+          <div className="col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-ink-soft">
+            {form.source_mode === 'melt_old_gold' ? (
+              <span>
+                Unverified Old Gold available:{' '}
+                <strong className="font-mono text-ink">{oldGoldAvailable.toFixed(3)} g</strong>
+              </span>
+            ) : currentRawAvailable !== null ? (
+              <span>
+                Current Raw Stock:{' '}
+                <strong className="font-mono text-ink">{currentRawAvailable.toFixed(3)} g</strong>
+              </span>
+            ) : (
+              <span>Select target purity to view current raw bullion balance.</span>
+            )}
+          </div>
+        )}
+
+        <div className={form.source_mode === 'melt_old_gold' ? '' : 'col-span-2'}>
+          <label className="form-label">
+            {form.source_mode === 'melt_old_gold' ? 'Old Gold Used (g) *' : 'Weight Added (g) *'}
+          </label>
+          <input
+            required
+            type="number"
+            step="0.001"
+            min="0.001"
+            max={form.source_mode === 'melt_old_gold' && oldGoldAvailable > 0 ? oldGoldAvailable : undefined}
+            value={form.weight_grams}
+            onChange={(e) => {
+              const val = e.target.value;
+              setForm((f) => ({
+                ...f,
+                weight_grams: val,
+                refined_weight_grams: refinedEdited ? f.refined_weight_grams : val,
+              }));
+            }}
+            className="form-input font-mono"
+            placeholder="e.g. 25.000"
+          />
+        </div>
+
+        {form.source_mode === 'melt_old_gold' && (
+          <div>
+            <label className="form-label">Refined Yield (g) *</label>
+            <input
+              required
+              type="number"
+              step="0.001"
+              min="0.001"
+              value={form.refined_weight_grams}
+              onChange={(e) => {
+                setRefinedEdited(true);
+                set('refined_weight_grams', e.target.value);
+              }}
+              className="form-input font-mono"
+              placeholder="e.g. 24.500"
+            />
+          </div>
+        )}
+
+        <div className="col-span-2">
+          <label className="form-label">Remarks</label>
+          <input
+            type="text"
+            value={form.remarks}
+            onChange={(e) => set('remarks', e.target.value)}
+            className="form-input"
+            placeholder={form.source_mode === 'melt_old_gold' ? 'e.g. Melted from exchange lot' : 'e.g. Opening bullion / supplier bar'}
+          />
+        </div>
+
+        <div className="col-span-2 flex justify-end gap-2 pt-2">
+          <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button type="submit" loading={saving}>Save Stock</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function IssueForm({ goldsmiths, items, purities, metalTypes, rawStocks, initialForm, onOpenAddStock, onClose, onSaved }) {
+  const toast = useToast();
+  const [form, setForm] = useState(initialForm || EMPTY_ISSUE_FORM);
+  const [saving, setSaving] = useState(false);
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  const hasSelection = Boolean(form.metal_type_id && form.purity_id);
+  const availableWeight = hasSelection ? findRawStockWeight(rawStocks, form.metal_type_id, form.purity_id, 'raw_gold') : 0;
+  const requestedWeight = Number(form.weight_issued || 0);
+  const insufficient = hasSelection && (availableWeight <= 0 || (requestedWeight > 0 && requestedWeight > availableWeight));
 
   const submit = async (e) => {
     e.preventDefault();
@@ -80,6 +275,27 @@ function IssueForm({ goldsmiths, items, purities, metalTypes, onClose, onSaved }
               .map((p) => <option key={p.id} value={p.id}>{p.karat_label}</option>)}
           </select>
         </div>
+        {hasSelection && (
+          <div
+            className={`col-span-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+              insufficient
+                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+            }`}
+          >
+            <span>
+              Available Raw Stock:{' '}
+              <strong className="font-mono">{availableWeight.toFixed(3)} g</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => onOpenAddStock(form)}
+              className="font-semibold underline hover:no-underline"
+            >
+              + Add Raw Stock
+            </button>
+          </div>
+        )}
         <div>
           <label className="form-label">Weight Issued (g) *</label>
           <input required type="number" step="0.001" min="0.001" value={form.weight_issued} onChange={(e) => set('weight_issued', e.target.value)} className="form-input font-mono" />
@@ -171,6 +387,8 @@ function ReceiveForm({ order, items, onClose, onSaved }) {
 
 export default function Manufacturing() {
   const [showIssue, setShowIssue] = useState(false);
+  const [issueDraft, setIssueDraft] = useState(null);
+  const [addStockModal, setAddStockModal] = useState(null);
   const [receiveOrder, setReceiveOrder] = useState(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -186,15 +404,23 @@ export default function Manufacturing() {
         status: statusFilter !== 'all' ? statusFilter : undefined,
       }),
   });
+  const rawStockQ = useQuery({ queryKey: ['raw-metal-stock'], queryFn: () => manufacturingApi.rawStock() });
   const goldsmithsQ = useQuery({ queryKey: ['goldsmiths'], queryFn: () => goldsmithsApi.list({ limit: 100 }) });
   const itemsQ = useQuery({ queryKey: ['items-all'], queryFn: () => itemsApi.list({ limit: 200 }) });
   const puritiesQ = useQuery({ queryKey: ['purities'], queryFn: () => puritiesApi.list({ limit: 100 }) });
   const metalTypesQ = useQuery({ queryKey: ['metal-types'], queryFn: () => metalTypesApi.list() });
 
   const orders = toArray(ordersQ.data);
+  const rawStocks = toArray(rawStockQ.data);
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['manufacturing-orders'] });
+    qc.invalidateQueries({ queryKey: ['raw-metal-stock'] });
     qc.invalidateQueries({ queryKey: ['pieces'] });
+  };
+
+  const openIssueModal = (draft = null) => {
+    setIssueDraft(draft);
+    setShowIssue(true);
   };
 
   return (
@@ -203,8 +429,70 @@ export default function Manufacturing() {
         icon={Hammer}
         title="Manufacturing & Goldsmith Orders"
         subtitle="Issue raw bullion to karigars & receive finished barcoded pieces with real wastage accounting"
-        actions={<Button icon={<Plus size={16} />} onClick={() => setShowIssue(true)}>Issue Raw Gold</Button>}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" icon={<Coins size={16} />} onClick={() => setAddStockModal({ source_mode: 'direct' })}>
+              Add Raw Stock
+            </Button>
+            <Button icon={<Plus size={16} />} onClick={() => openIssueModal(null)}>Issue Raw Gold</Button>
+          </div>
+        }
       />
+
+      <Card
+        title="Branch Raw Metal Balances"
+        actions={
+          <Button size="xs" variant="secondary" icon={<Scale size={14} />} onClick={() => setAddStockModal({ source_mode: 'direct' })}>
+            + Stock Entry
+          </Button>
+        }
+      >
+        {rawStocks.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-soft">
+            <span>No raw metal balances recorded yet. Add bullion stock before issuing metal to goldsmiths.</span>
+            <Button size="xs" onClick={() => setAddStockModal({ source_mode: 'direct' })}>Add Raw Stock</Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2.5">
+            {rawStocks.map((s) => (
+              <div
+                key={s.id}
+                className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-xs ${
+                  s.bucket === 'raw_gold'
+                    ? 'border-emerald-200 bg-emerald-50/70'
+                    : 'border-amber-200 bg-amber-50/70'
+                }`}
+              >
+                <div>
+                  <div className="font-semibold text-ink">
+                    {s.metal_name} {s.karat_label || '(Unverified Old Gold)'}
+                  </div>
+                  <div className="text-[11px] text-ink-soft">
+                    {s.bucket === 'raw_gold' ? 'Raw Bullion (Issuable)' : 'Old Gold Exchange Pool'}
+                  </div>
+                </div>
+                <span className="font-mono text-sm font-bold text-ink">
+                  {Number(s.weight_on_hand || 0).toFixed(3)} g
+                </span>
+                {s.bucket === 'old_gold_unverified' && Number(s.weight_on_hand) > 0 && (
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() =>
+                      setAddStockModal({
+                        source_mode: 'melt_old_gold',
+                        metal_type_id: s.metal_type_id,
+                      })
+                    }
+                  >
+                    Refine
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {ordersQ.isError && <ErrorBanner error={ordersQ.error} onRetry={ordersQ.refetch} />}
 
@@ -214,7 +502,7 @@ export default function Manufacturing() {
             {[
               { value: 'all', label: 'All' },
               { value: 'issued', label: 'Issued' },
-              { value: 'partial', label: 'Partial' },
+              { value: 'partially_received', label: 'Partial' },
               { value: 'completed', label: 'Completed' },
             ].map((opt) => (
               <Button
@@ -288,8 +576,46 @@ export default function Manufacturing() {
           items={toArray(itemsQ.data)}
           purities={toArray(puritiesQ.data)}
           metalTypes={toArray(metalTypesQ.data)}
-          onClose={() => setShowIssue(false)}
-          onSaved={() => { setShowIssue(false); refresh(); }}
+          rawStocks={rawStocks}
+          initialForm={issueDraft}
+          onOpenAddStock={(currentDraft) => {
+            setShowIssue(false);
+            setIssueDraft(currentDraft);
+            setAddStockModal({
+              source_mode: 'direct',
+              metal_type_id: currentDraft.metal_type_id,
+              purity_id: currentDraft.purity_id,
+              returnToIssue: true,
+            });
+          }}
+          onClose={() => {
+            setShowIssue(false);
+            setIssueDraft(null);
+          }}
+          onSaved={() => {
+            setShowIssue(false);
+            setIssueDraft(null);
+            refresh();
+          }}
+        />
+      )}
+      {addStockModal && (
+        <AddRawStockModal
+          metalTypes={toArray(metalTypesQ.data)}
+          purities={toArray(puritiesQ.data)}
+          rawStocks={rawStocks}
+          seed={addStockModal}
+          onClose={() => {
+            const reopen = addStockModal.returnToIssue;
+            setAddStockModal(null);
+            if (reopen) setShowIssue(true);
+          }}
+          onSaved={() => {
+            const reopen = addStockModal.returnToIssue;
+            setAddStockModal(null);
+            refresh();
+            if (reopen) setShowIssue(true);
+          }}
         />
       )}
       {receiveOrder && (

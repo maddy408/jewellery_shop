@@ -6,6 +6,7 @@ use App\Helpers\Paginator;
 use App\Helpers\Response;
 use App\Middleware\JwtAuthMiddleware;
 use App\Middleware\PermissionMiddleware;
+use App\Services\AuditLogService;
 use App\Services\GoldsmithLedgerService;
 use App\Services\RawMetalLedgerService;
 use App\Services\WeightCalculator;
@@ -174,5 +175,116 @@ class ManufacturingController
         }
 
         Response::json(['receipt_id' => $receiptId, 'wastage_weight' => $wastageWeight], 201);
+    }
+
+    /** List current raw bullion (`raw_gold`) and unverified old-gold (`old_gold_unverified`) stock balances for the branch. */
+    public function rawStock(): void
+    {
+        $claims = JwtAuthMiddleware::authenticate();
+        $branchId = (int) ($_GET['branch_id'] ?? $claims['branch_id']);
+
+        $stmt = $this->pdo->prepare(
+            'SELECT r.id, r.branch_id, r.metal_type_id, mt.name AS metal_name,
+                    r.purity_id, p.karat_label, r.bucket, r.weight_on_hand, r.updated_at
+             FROM raw_metal_stock r
+             JOIN metal_types mt ON mt.id = r.metal_type_id
+             LEFT JOIN purities p ON p.id = r.purity_id
+             WHERE r.branch_id = :b
+             ORDER BY FIELD(r.bucket, \'raw_gold\', \'old_gold_unverified\'), r.metal_type_id ASC, r.purity_id ASC'
+        );
+        $stmt->execute(['b' => $branchId]);
+        Response::json(['data' => $stmt->fetchAll()]);
+    }
+
+    /** Credit raw bullion (`raw_gold`) either directly (purchase / opening stock) or by refining `old_gold_unverified`. */
+    public function addRawStock(): void
+    {
+        $claims = JwtAuthMiddleware::authenticate();
+        PermissionMiddleware::require($claims, 'manufacturing.manage');
+        $data = json_decode(file_get_contents('php://input'), true) ?? [];
+
+        $branchId = (int) ($data['branch_id'] ?? $claims['branch_id']);
+        $metalTypeId = (int) ($data['metal_type_id'] ?? 0);
+        $purityId = !empty($data['purity_id']) ? (int) $data['purity_id'] : 0;
+        $weightGrams = round((float) ($data['weight_grams'] ?? 0), 3);
+        $sourceMode = (string) ($data['source_mode'] ?? 'direct');
+        $remarks = !empty($data['remarks']) ? trim((string) $data['remarks']) : null;
+
+        if ($metalTypeId <= 0) { Response::error('Metal type is required', 422); }
+        if ($purityId <= 0) { Response::error('Purity is required for raw bullion stock', 422); }
+        if ($weightGrams <= 0) { Response::error('Weight (g) must be greater than 0', 422); }
+        if (!in_array($sourceMode, ['direct', 'melt_old_gold'], true)) {
+            Response::error('Invalid source_mode; must be direct or melt_old_gold', 422);
+        }
+
+        // Verify purity belongs to the chosen metal type
+        $pStmt = $this->pdo->prepare('SELECT metal_type_id FROM purities WHERE id = :id');
+        $pStmt->execute(['id' => $purityId]);
+        $purityMetalId = $pStmt->fetchColumn();
+        if (!$purityMetalId || (int) $purityMetalId !== $metalTypeId) {
+            Response::error('Selected purity does not match the chosen metal type', 422);
+        }
+
+        $rawMetal = new RawMetalLedgerService($this->pdo);
+        $this->pdo->beginTransaction();
+        try {
+            if ($sourceMode === 'melt_old_gold') {
+                $refinedWeight = !empty($data['refined_weight_grams'])
+                    ? round((float) $data['refined_weight_grams'], 3)
+                    : $weightGrams;
+                if ($refinedWeight <= 0) {
+                    throw new \RuntimeException('Refined weight (g) must be greater than 0');
+                }
+                $oldGoldAfter = $rawMetal->applyMovement(
+                    $branchId, $metalTypeId, null, 'old_gold_unverified', -$weightGrams,
+                    'refined_conversion_out', 'raw_metal_stock', null, (int) $claims['sub'],
+                    $remarks ?: 'Refined from old gold into raw bullion'
+                );
+                $rawGoldAfter = $rawMetal->applyMovement(
+                    $branchId, $metalTypeId, $purityId, 'raw_gold', $refinedWeight,
+                    'refined_conversion_in', 'raw_metal_stock', null, (int) $claims['sub'],
+                    $remarks ?: 'Refined from old gold into raw bullion'
+                );
+            } else {
+                $reqMovementType = $data['movement_type'] ?? 'purchased';
+                $movementType = in_array($reqMovementType, ['purchased', 'adjusted'], true)
+                    ? (string) $reqMovementType
+                    : 'purchased';
+                $rawGoldAfter = $rawMetal->applyMovement(
+                    $branchId, $metalTypeId, $purityId, 'raw_gold', $weightGrams,
+                    $movementType, 'raw_metal_stock', null, (int) $claims['sub'],
+                    $remarks ?: 'Raw bullion stock added'
+                );
+                $oldGoldAfter = $rawMetal->currentWeight($branchId, $metalTypeId, null, 'old_gold_unverified');
+            }
+
+            AuditLogService::record(
+                $this->pdo,
+                (int) $claims['sub'],
+                $branchId,
+                'raw_metal_stock.add',
+                'raw_metal_stock',
+                null,
+                [
+                    'metal_type_id' => $metalTypeId,
+                    'purity_id' => $purityId,
+                    'source_mode' => $sourceMode,
+                    'weight_grams' => $weightGrams,
+                    'raw_gold_after' => $rawGoldAfter,
+                ]
+            );
+
+            $this->pdo->commit();
+        } catch (\Throwable $e) {
+            $this->pdo->rollBack();
+            Response::error($e->getMessage(), 422);
+        }
+
+        Response::json([
+            'metal_type_id' => $metalTypeId,
+            'purity_id' => $purityId,
+            'raw_gold_balance' => $rawGoldAfter,
+            'old_gold_balance' => $oldGoldAfter,
+        ], 201);
     }
 }

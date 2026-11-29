@@ -75,6 +75,10 @@ $schemes = new BranchScopedCrudController($pdo, 'gold_savings_schemes', ['scheme
 
 $router = new Router();
 
+$router->get('/', function () {
+    Response::json(['status' => 'ok', 'service' => 'jewellery-pos-api']);
+});
+
 $router->get('/api/health', function () use ($pdo) {
     $init = DatabaseInstaller::ensureInstalled($pdo);
     Response::json(['status' => 'ok', 'db' => $init]);
@@ -133,6 +137,8 @@ $router->get('/api/manufacturing-orders', fn() => $manufacturing->index());
 $router->get('/api/manufacturing-orders/{id}', fn($id) => $manufacturing->show($id));
 $router->post('/api/manufacturing-orders', fn() => $manufacturing->issue());
 $router->post('/api/manufacturing-orders/{id}/receive', fn($id) => $manufacturing->receive($id));
+$router->get('/api/raw-metal-stock', fn() => $manufacturing->rawStock());
+$router->post('/api/raw-metal-stock', fn() => $manufacturing->addRawStock());
 
 $router->get('/api/cash-sessions/current', fn() => $cash->current());
 $router->post('/api/cash-sessions/open', fn() => $cash->open());

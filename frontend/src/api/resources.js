@@ -51,6 +51,8 @@ export const manufacturingApi = {
   get: getOne('/manufacturing-orders'),
   issue: create('/manufacturing-orders'),
   receive: (id, data) => apiClient.post(`/manufacturing-orders/${id}/receive`, data).then((r) => r.data),
+  rawStock: (params) => apiClient.get('/raw-metal-stock', { params }).then((r) => r.data),
+  addRawStock: (data) => apiClient.post('/raw-metal-stock', data).then((r) => r.data),
 };
 export const cashSessionApi = {
   current: (params) => apiClient.get('/cash-sessions/current', { params }).then((r) => r.data),

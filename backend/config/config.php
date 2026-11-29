@@ -20,6 +20,11 @@ $env = static function (string $key, ?string $default = null): ?string {
 
 $dbUrl = $env('DATABASE_URL') ?? $env('MYSQL_URL') ?? $env('MYSQL_PUBLIC_URL');
 $parsedDb = $dbUrl ? parse_url($dbUrl) : [];
+$dbQuery = [];
+if (!empty($parsedDb['query'])) {
+    parse_str($parsedDb['query'], $dbQuery);
+}
+$sslMode = strtoupper((string) ($env('DB_SSL_MODE') ?? ($dbQuery['ssl-mode'] ?? $dbQuery['sslmode'] ?? '')));
 
 return [
     'app' => [
@@ -32,6 +37,9 @@ return [
         'database' => $env('DB_DATABASE') ?? (isset($parsedDb['path']) ? ltrim($parsedDb['path'], '/') : 'jewellery_pos'),
         'username' => $env('DB_USERNAME') ?? (isset($parsedDb['user']) ? urldecode($parsedDb['user']) : 'root'),
         'password' => $env('DB_PASSWORD') ?? (isset($parsedDb['pass']) ? urldecode($parsedDb['pass']) : ''),
+        'ssl' => filter_var($env('DB_SSL', 'false'), FILTER_VALIDATE_BOOLEAN) || in_array($sslMode, ['REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'], true),
+        'ssl_ca' => $env('DB_SSL_CA'),
+        'ssl_verify' => filter_var($env('DB_SSL_VERIFY', 'false'), FILTER_VALIDATE_BOOLEAN) || in_array($sslMode, ['VERIFY_CA', 'VERIFY_IDENTITY'], true),
     ],
     'jwt' => [
         'secret' => $env('JWT_SECRET', 'insecure_default_change_me'),
