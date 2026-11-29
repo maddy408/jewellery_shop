@@ -11,21 +11,46 @@ use PDO;
  */
 class DatabaseInstaller
 {
+    public static function tableExists(PDO $pdo, string $table): bool
+    {
+        $stmt = $pdo->prepare(
+            'SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t'
+        );
+        $stmt->execute(['t' => $table]);
+        return (int) $stmt->fetchColumn() > 0;
+    }
+
     public static function isInitialized(PDO $pdo): bool
     {
-        $stmt = $pdo->query("SHOW TABLES LIKE 'users'");
-        return (bool) $stmt->fetchColumn();
+        if (!self::tableExists($pdo, 'users')) {
+            return false;
+        }
+        return (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() > 0;
     }
 
     public static function ensureInstalled(PDO $pdo): array
     {
         $dbDir = dirname(__DIR__, 2) . '/database';
         $installedSchema = false;
+        $seeded = false;
 
-        if (!self::isInitialized($pdo)) {
+        if (!self::tableExists($pdo, 'users')) {
             self::runSqlFile($pdo, $dbDir . '/schema.sql');
             self::runSqlFile($pdo, $dbDir . '/seed.sql');
             $installedSchema = true;
+            $seeded = true;
+        } elseif ((int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn() === 0) {
+            if ((int) $pdo->query('SELECT COUNT(*) FROM roles')->fetchColumn() === 0) {
+                self::runSqlFile($pdo, $dbDir . '/seed.sql');
+            } else {
+                $pdo->exec(
+                    "INSERT INTO users (branch_id, role_id, name, email, password_hash, is_active)
+                     SELECT 1, r.id, 'Super Admin', 'admin@jewellerypos.local',
+                       '\$2y\$10\$KdyZ3dkv4y9hqrac3Os4S.Zm2xdUv4jUf5Y1Zej0uSL8m.CmdyRR6', 1
+                     FROM roles r WHERE r.code = 'super_admin'"
+                );
+            }
+            $seeded = true;
         }
 
         // Apply migrations safely using INFORMATION_SCHEMA checks (works on both MySQL 8 and MariaDB)
@@ -34,6 +59,7 @@ class DatabaseInstaller
         return [
             'initialized' => true,
             'fresh_schema_installed' => $installedSchema,
+            'seeded' => $seeded,
             'migrations_applied' => $migrationsApplied,
         ];
     }
