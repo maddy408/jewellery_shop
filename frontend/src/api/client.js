@@ -1,7 +1,13 @@
 import axios from 'axios';
 
+const isLocalDevHost =
+  typeof window !== 'undefined' &&
+  /^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)/.test(window.location.hostname);
+
+export const PRODUCTION_API_BASE_URL = 'https://jewellery-shop-58zh.ethiodeploy.app/api';
+
 export const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
+  baseURL: import.meta.env.VITE_API_BASE_URL || (isLocalDevHost ? '/api' : PRODUCTION_API_BASE_URL),
   timeout: 15000,
 });
 
